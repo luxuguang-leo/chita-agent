@@ -8,6 +8,7 @@ import { test, expect } from "bun:test";
 import { AgentLoop, Provider, StreamEvent, ChatMessage } from "./loop.ts";
 import { ToolRegistry } from "../../tools/src/index.ts";
 import { registerBuiltinTools } from "../../tools/src/builtin.ts";
+import { estimateMessagesTokens } from "./context.ts";
 
 /** Scripted provider: replays a fixed sequence of stream events per turn */
 class FakeProvider implements Provider {
@@ -202,6 +203,47 @@ test("contextMaxTokens decouples compaction threshold from spend fuse (cur-058)"
   // If ContextManager had used maxTokens (1M), threshold ≈ 900K and no
   // truncation would fire on ~600 tokens. Firing proves decoupling.
   expect(truncatedEvents.length).toBeGreaterThan(0);
+});
+
+test("compactAtTokens sets the threshold as-is (no second 0.9 scaling)", async () => {
+  // cur-20261206-001: the CLI/TUI pass an absolute line, so the loop must use
+  // thresholdRatio 1. Feeding the same number through 0.9 compacts 10% early.
+  const script = (): StreamEvent[][] => [
+    [{ kind: "message", message: { role: "assistant", content: "x".repeat(2_100) } }],
+    [{ kind: "done", summary: "done" }],
+  ];
+
+  const runWith = async (opts: {
+    compactAtTokens?: number;
+    contextMaxTokens?: number;
+  }): Promise<{ truncations: number; tokens: number }> => {
+    let truncations = 0;
+    const loop = new AgentLoop({
+      cwd: "/tmp",
+      provider: new FakeProvider(script),
+      maxTokens: 1_000_000,
+      ...opts,
+      hooks: {
+        onEvent: (ev) => {
+          if (ev.type === "context_truncated") truncations++;
+        },
+      },
+    });
+    const result = await loop.run("task");
+    expect(result.state).toBe("DONE");
+    return { truncations, tokens: estimateMessagesTokens(loop.getConversation()) };
+  };
+
+  // Measure the conversation first, then use its own size as the line, so the
+  // test does not depend on which tokenizer is installed (cl100k vs 4× heuristic).
+  const measured = await runWith({ compactAtTokens: 10_000_000 });
+  const line = measured.tokens;
+
+  const direct = await runWith({ compactAtTokens: line });
+  expect(direct.truncations).toBe(0); // sitting exactly on the line is not over it
+
+  const scaled = await runWith({ contextMaxTokens: line }); // line × 0.9
+  expect(scaled.truncations).toBeGreaterThan(0);
 });
 
 /* ------------------- M-next: Guardian + WAITING_USER ------------------- */

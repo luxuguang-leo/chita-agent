@@ -33,7 +33,7 @@ import { runJudge } from "../../agent/src/judge.ts";
 import { JudgeBudget } from "../../agent/src/judge.ts";
 import { OpenAICompatibleProvider } from "../../ai/src/index.ts";
 import { scrubSecrets } from "../../agent/src/scrub.ts";
-import { loadConfig, apiKey, budgetTokensFor, compactCeilingFor } from "../../cli/src/config.ts";
+import { loadConfig, apiKey, budgetTokensFor, autoCompactAt } from "../../cli/src/config.ts";
 import { renderBanner } from "../../cli/src/banner.ts";
 import { VERSION } from "../../cli/src/index.ts";
 import {
@@ -538,8 +538,8 @@ export async function startTui(opts: TuiOptions = {}): Promise<void> {
   function setStatus(suffix = ""): void {
     const sid = sessionId ? sessionId.slice(-8) : "new"; // short id (cur-042)
     // ctx% is relative to the model's HARD context window (1M for DeepSeek) —
-    // that is the real ceiling the provider enforces. Compaction still fires
-    // at 0.9×soft ceiling (compactCeilingFor) long before, but the % should
+    // that is the real ceiling the provider enforces. Compaction fires at
+    // autoCompactAt(cfg) (window − output reserve − buffer), but the % should
     // answer "how full is the actual context", not "how close to compaction".
     const ctx = cfg.contextWindow ?? 131_072;
     // Context occupancy = the CURRENT conversation's actual length
@@ -685,7 +685,7 @@ export async function startTui(opts: TuiOptions = {}): Promise<void> {
       provider: makeProvider(),
       mode,
       maxTokens: budgetTokensFor(cfg), // per-run spend fuse, decoupled from contextWindow (cur-057/058)
-      contextMaxTokens: compactCeilingFor(cfg), // soft compaction ceiling, NOT the 1M hard window (cur-xxx)
+      compactAtTokens: autoCompactAt(cfg), // Claude Code line: window − output reserve − buffer
       autoApproveAsk: true,
       permissionTimeoutMs: APPROVAL_TIMEOUT_MS, // in step with the TUI waiter (F3)
       // P1-2 memory (cur-104 Q3): interactive TUI defaults ON; opt out via CHITA_MEMORY=0

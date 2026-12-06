@@ -30,4 +30,4 @@
 
 - `AgentLoop.maxTokens` = 单次 run 的 API 消耗熔断，**不是**上下文长度。
 - `contextWindow` = 模型硬上下文窗口（压缩上限 + 状态栏 ctx% 的参照）。
-- `compactTokens` / `compactCeilingFor(cfg)` = **软压缩上限**（默认 256K），压缩在 `0.9×soft` 处触发——不要把它和硬窗 1M 混为一谈。
+- `autoCompactAt(cfg)` = 自动压缩线：`contextWindow` 减去回复预留（最多 2 万）再减去缓冲（最多 1.3 万）。200K 窗口是 167_000。`compactRatio` / `compactTokens` 只能把这条线提前。循环用本地估算，超过就 compact。不要再乘 0.9，也不要和花费熔断 `budgetTokens` 混为一谈。

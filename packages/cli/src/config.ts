@@ -27,13 +27,15 @@ export interface Config {
    *  session every turn, so a 128K context can burn 161K+ in one run; the fuse
    *  must scale with the model, not equal the context window. */
   budgetTokens?: number;
-  /** Soft compaction ceiling (tokens), decoupled from the model's hard
-   *  context window. Compaction triggers at 0.9×min(contextWindow,
-   *  compactTokens) — a 1M-window model (DeepSeek) otherwise never hits the
-   *  0.9×1M≈943K threshold and re-sends the whole (growing) session every
-   *  turn, burning input tokens quadratically. Defaults to DEFAULT_COMPACT_TOKENS
-   *  (256K) when not set; explicit value always wins. */
+  /** Absolute auto-compact cap (tokens). When set, compaction fires at
+   *  min(autoCompactAt, compactTokens). Can only move the trigger earlier
+   *  than the model-window formula. */
   compactTokens?: number;
+  /** Fraction of the effective window (contextWindow minus the output
+   *  reserve) at which to compact. Optional. Can only move the trigger
+   *  earlier than the Claude Code buffer formula — a value whose line sits
+   *  above that formula is ignored. Range (0, 1]. */
+  compactRatio?: number;
 }
 
 export const DEFAULT_CONFIG: Config = {
@@ -43,25 +45,54 @@ export const DEFAULT_CONFIG: Config = {
   contextWindow: 131_072,
 };
 
-/** Soft compaction ceiling when `compactTokens` is not set. 256K is a
- *  compromise: low enough to fire compaction long before a 1M hard window,
- *  high enough to avoid over-aggressive summarization. Overridable per-model
- *  via config.json `compactTokens`. */
-export const DEFAULT_COMPACT_TOKENS = 262_144;
+/** Tokens held back for the model's reply / the compaction summary.
+ *  Claude Code: min(model max output, 20_000). chita has no per-model
+ *  output cap here, so the reserve is 20_000, further capped at 25% of
+ *  the window so a 16K model still has a positive threshold. */
+export const AUTOCOMPACT_OUTPUT_RESERVE = 20_000;
+/** Extra gap before the effective window fills. Claude Code's
+ *  AUTOCOMPACT_BUFFER_TOKENS. Capped at 25% of the effective window. */
+export const AUTOCOMPACT_BUFFER_TOKENS = 13_000;
 
 /** Config directory (decision #6: ~/.chita/) */
 export const CONFIG_DIR = `${process.env.HOME}/.chita`;
 export const CONFIG_PATH = `${CONFIG_DIR}/config.json`;
 
 /** Whitelist: config.json only accepts these keys; unknown keys (e.g. apiKey) never enter memory */
-const CONFIG_KEYS = ["provider", "model", "permissionDefault", "contextWindow", "budgetTokens", "compactTokens"] as const;
+const CONFIG_KEYS = ["provider", "model", "permissionDefault", "contextWindow", "budgetTokens", "compactTokens", "compactRatio"] as const;
 
-/** Soft compaction ceiling: min(hard contextWindow, compactTokens). The
- *  hard window stays 1M (legal window untouched); compaction just fires at
- *  the smaller soft ceiling so the session is summarized before it balloons.
- *  Explicit compactTokens wins; falls back to DEFAULT_COMPACT_TOKENS (256K). */
-export function compactCeilingFor(cfg: Config): number {
-  return Math.min(cfg.contextWindow, cfg.compactTokens ?? DEFAULT_COMPACT_TOKENS);
+/** Absolute token count at which auto-compact fires.
+ *
+ *  Claude Code (`autoCompact.ts`):
+ *    effective  = contextWindow - min(20_000, 25% of the window)
+ *    threshold  = effective - min(13_000, 25% of effective)
+ *  A 200K window lands on 167_000, the same point as Claude Code's
+ *  `effective - 13_000`. A 1,048,576 window lands on 1,015,576.
+ *
+ *  `compactRatio` (0, 1] and explicit `compactTokens` can only move this
+ *  earlier. The loop compares the local estimate against this number with
+ *  thresholdRatio 1 — do not multiply by 0.9 again. */
+export function autoCompactAt(cfg: Config): number {
+  const rawWindow = Number(cfg.contextWindow);
+  // Library callers pass Partial<Config>; a missing window must not turn the
+  // threshold into NaN (NaN compares false everywhere → compaction never fires,
+  // silently). Fall back to the default window instead.
+  const window = Number.isFinite(rawWindow)
+    ? Math.max(1, Math.floor(rawWindow))
+    : DEFAULT_CONFIG.contextWindow;
+  const outputReserve = Math.min(AUTOCOMPACT_OUTPUT_RESERVE, Math.floor(window * 0.25));
+  const effective = Math.max(1, window - outputReserve);
+  const buffer = Math.min(AUTOCOMPACT_BUFFER_TOKENS, Math.floor(effective * 0.25));
+  let threshold = Math.max(1, effective - buffer);
+
+  const ratio = cfg.compactRatio;
+  if (typeof ratio === "number" && ratio > 0 && ratio <= 1) {
+    threshold = Math.min(threshold, Math.max(1, Math.floor(effective * ratio)));
+  }
+  if (typeof cfg.compactTokens === "number" && cfg.compactTokens > 0) {
+    threshold = Math.min(threshold, cfg.compactTokens);
+  }
+  return threshold;
 }
 
 /** Per-run spend fuse: explicit budgetTokens wins, else contextWindow × 8.

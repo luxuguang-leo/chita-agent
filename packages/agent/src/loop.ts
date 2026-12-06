@@ -95,19 +95,20 @@ export interface LoopOptions {
   maxIterations?: number;
   /** Per-run token spend fuse (NOT the remaining context window): caps the
    *  cumulative prompt+completion tokens billed across this run()/continue().
-   *  Production callers pass budgetTokensFor(cfg) here and contextMaxTokens
-   *  (compactCeilingFor(cfg)) separately; real context overflow is still handled
+   *  Production callers pass budgetTokensFor(cfg) here and compactAtTokens
+   *  (autoCompactAt(cfg)) separately; real context overflow is still handled
    *  by compact/overflow recovery. Falls back to DEFAULT_MAX_TOKENS when
    *  unset (cur-057). */
   maxTokens?: number;
-  /** Soft compaction ceiling for ContextManager (NOT the spend fuse, NOT the
-   *  model's hard context window). Compaction triggers at 0.9×this value, so
-   *  it must be the *soft* ceiling — production callers pass
-   *  compactCeilingFor(cfg) = min(contextWindow, compactTokens), never the raw
-   *  1M contextWindow (a 1M hard window would never hit 0.9×≈943K and the
-   *  session re-sends its whole growing history every turn). Falls back to
-   *  maxTokens when unset (library/tests). */
+  /** Compaction ceiling for ContextManager when `compactAtTokens` is unset.
+   *  Compaction triggers at 0.9×this value. Library/tests use it. Production
+   *  passes `compactAtTokens` instead (the absolute auto-compact line). */
   contextMaxTokens?: number;
+  /** Absolute auto-compact trigger (tokens). When set, ContextManager uses
+   *  this count directly (thresholdRatio 1) — production passes
+   *  autoCompactAt(cfg), which is already the Claude Code line
+   *  (context window − output reserve − buffer). Do not also scale it by 0.9. */
+  compactAtTokens?: number;
   /** M1 --print dev mode: auto-approve ask-level tools (write/bash) without a prompt.
    *  (v2.1 §2.3; WAITING_USER interactive approval is M1.5+)
    *  M-next three-branch semantics (cur-094): Guardian `deny` always blocks and
@@ -139,7 +140,7 @@ export interface LoopOptions {
 const DEFAULT_MAX_ITERATIONS = 50;
 /** Fallback ONLY for callers that don't pass maxTokens (tests/library use).
  *  Production callers (CLI/TUI) pass budgetTokensFor(cfg) as the spend fuse
- *  and contextMaxTokens (compactCeilingFor(cfg)) for compaction — see JSDoc
+ *  and compactAtTokens (autoCompactAt(cfg)) for compaction — see JSDoc
  *  above.
  *  Must adapt to the model, not a hardcoded 1M (cur-057). */
 const DEFAULT_MAX_TOKENS = 1_000_000;
@@ -165,9 +166,11 @@ export class AgentLoop {
     } else {
       this.tools = opts.tools;
     }
-    this.contextManager = new ContextManager({
-      maxTokens: opts.contextMaxTokens ?? opts.maxTokens,
-    });
+    this.contextManager = new ContextManager(
+      opts.compactAtTokens != null
+        ? { maxTokens: opts.compactAtTokens, thresholdRatio: 1 }
+        : { maxTokens: opts.contextMaxTokens ?? opts.maxTokens },
+    );
   }
   private tools: ToolRegistry;
 
