@@ -8,6 +8,7 @@
 
 import { mkdirSync, existsSync, writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { reachableCompactCap } from "../../agent/src/compact-line.ts";
 
 export interface Config {
   /** Default provider (OpenAI-compatible first, v2.1 §2.1) */
@@ -29,7 +30,8 @@ export interface Config {
   budgetTokens?: number;
   /** Absolute auto-compact cap (tokens). When set, compaction fires at
    *  min(autoCompactAt, compactTokens). Can only move the trigger earlier
-   *  than the model-window formula. */
+   *  than the model-window formula (and never above the run-reachability
+   *  cap — see reachableCompactCap). */
   compactTokens?: number;
   /** Fraction of the effective window (contextWindow minus the output
    *  reserve) at which to compact. Optional. Can only move the trigger
@@ -67,7 +69,17 @@ const CONFIG_KEYS = ["provider", "model", "permissionDefault", "contextWindow", 
  *    effective  = contextWindow - min(20_000, 25% of the window)
  *    threshold  = effective - min(13_000, 25% of effective)
  *  A 200K window lands on 167_000, the same point as Claude Code's
- *  `effective - 13_000`. A 1,048,576 window lands on 1,015,576.
+ *  `effective - 13_000`. A 1,048,576 window would land on 1,015,576 — but see
+ *  the cap below, which is what a 1M window actually gets.
+ *
+ *  The window formula alone is not reachable inside one run: the per-run spend
+ *  fuse fires first (cur-20261206-003 finding 1). So the line is also capped at
+ *  `reachableCompactCap(budgetTokensFor(cfg))` — 200,000 for the default
+ *  DeepSeek config (sqrt(2,000,000 × 20,000)) — which is the longest context
+ *  one run can grow to while keeping half its fuse. The hard bound
+ *  sqrt(2·B·g) = 282,842 is where the fuse fires in the same turn compaction
+ *  would, so the run dies anyway; the cap stays below it. 200K and smaller
+ *  windows are below the cap and keep the Claude Code line exactly.
  *
  *  `compactRatio` (0, 1] and explicit `compactTokens` can only move this
  *  earlier. The loop compares the local estimate against this number with
@@ -84,6 +96,9 @@ export function autoCompactAt(cfg: Config): number {
   const effective = Math.max(1, window - outputReserve);
   const buffer = Math.min(AUTOCOMPACT_BUFFER_TOKENS, Math.floor(effective * 0.25));
   let threshold = Math.max(1, effective - buffer);
+
+  // Reachability: a line the run's spend fuse beats is a line that never fires.
+  threshold = Math.min(threshold, reachableCompactCap(budgetTokensFor(cfg)));
 
   const ratio = cfg.compactRatio;
   if (typeof ratio === "number" && ratio > 0 && ratio <= 1) {

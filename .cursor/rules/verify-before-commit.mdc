@@ -1,0 +1,27 @@
+---
+description: 提交前必须做充分验证，测试全绿不等于行为成立
+alwaysApply: true
+---
+
+# 提交前验证
+
+用户要求每次提交之前做充分验证。未通过下面各项，不要 `git commit`。
+
+## 必做
+
+1. 绕代理跑全量测试，并看失败数，不只看进程退出码：
+   ```bash
+   env -u http_proxy -u https_proxy -u all_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY \
+     NO_PROXY='*' no_proxy='*' bun test
+   ```
+2. `bun run build` 成功。
+3. 用这次改动声称的那条路径做一次核对：默认配置下，触发条件在真实循环里是否可达。测试全绿但生产路径走不到，不算验证通过。
+4. 若爱马仕或人工 review 是 `request_changes`，major 未处理或用户未明确接受之前，不提交。
+
+## 反例
+
+自动压缩线改成 `contextWindow - 20_000 - 13_000` 后，`bun test` 271 pass。DeepSeek 1M 窗口的线在 1,015,576，单次 run 花费熔断仍是 2,000,000。上下文还没长到压缩线，run 已经因 `per-run token budget exceeded` 结束。这种结果不能提交。
+
+## 范围
+
+只提交当前任务的文件。chita（`~/Projects/chita-agent`）和 tennis（`~/tennis-coach`）分开验证、分开提交。

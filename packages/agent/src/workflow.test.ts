@@ -122,3 +122,34 @@ test("specPipeline: implement -> verify -> finalize template", () => {
   expect(stages[0].task).toContain("add a login page");
   expect(stages[1].task).toContain("npm test");
 });
+
+test("workflow: forwards the compaction line to each stage's loop (cur-20261206-003 #4)", async () => {
+  // Without the option the stage loop keeps the whole history until the 1M
+  // fallback: a 6K conversation never compacts. With compactAtTokens forwarded
+  // the stage compacts on its second turn.
+  let compactions = 0;
+  let calls = 0;
+  const provider: Provider = {
+    async *chat(): AsyncIterable<StreamEvent> {
+      calls++;
+      await new Promise((r) => setTimeout(r, 1));
+      if (calls > 1) {
+        yield { kind: "done", summary: "ok" };
+        return;
+      }
+      yield { kind: "message", message: { role: "assistant", content: "lorem ipsum ".repeat(2_600) } };
+    },
+  };
+  const result = await runWorkflow("wf", [{ name: "a", task: "do a" }], {
+    cwd: "/tmp",
+    provider,
+    compactAtTokens: 5_000,
+    hooks: {
+      onEvent: (ev) => {
+        if (ev.type === "context_truncated") compactions++;
+      },
+    },
+  });
+  expect(result.allOk).toBe(true);
+  expect(compactions).toBeGreaterThan(0);
+});

@@ -9,6 +9,35 @@ reserved for major features.
 
 ---
 
+## 2026-12-06 — auto-compact line was unreachable on a 1M window (never fired)
+
+`923457b` + this commit · review `cur-20261206-001 → cur-20261206-003` · reviewer **Cursor**
+
+- **Symptom**: with the default `deepseek-chat` config the auto-compact line sat
+  at 1,015,576 while the per-run spend fuse stopped at 2,000,000. A run burned
+  the fuse while the context was still around 200–400K, so `context_truncated`
+  never fired and every turn re-sent the whole conversation — the exact defect
+  `fix-plan-session-review-20260925.md` problem 1 described, back again for
+  large windows.
+- **Root cause**: the line followed the model window only. Reaching `L` tokens
+  with steady per-turn growth `g` costs about `L²/(2g)` of spend, so a
+  1,015,576 line needs ~25.8M — 12.9× the fuse. Two independent limits existed
+  and the wider one always fired first.
+- **Change**: `compact-line.ts` adds `reachableCompactCap(B) = sqrt(B × g)` with
+  `g = 20,000` (the slowest growth in the review's own table), i.e. the longest
+  line one run can cross while keeping half its fuse. `autoCompactAt()` caps the
+  window formula with it (1M window → 200,000; 200K → 167,000 unchanged) and
+  `AgentLoop` applies the same cap to `compactAtTokens`/`contextMaxTokens`, so a
+  hand-wired unreachable line compacts instead of silently disabling compaction.
+  `workflow.ts`, `subagent.ts` and `evals` now pass the same fuse + line instead
+  of relying on the 1M fallback.
+- **Evidence**: `bun test` 286 pass / 0 fail, `bun run build` OK.
+  `tsc -p tsconfig.json --noEmit` 只在未改动的 `packages/tui/vendor/keys.ts` 报既有的
+  TS2589（vendor 文件，HEAD 上就有），本次改动的文件无报错。Default-config simulation (four ~5K
+  tool results per turn, billed at the real context size): first compaction at
+  1,101,444 / 699,909 / 300,060 of the 2,000,000 fuse for 20K / 40K / 60K growth
+  per turn — three runs reach DONE, the old line never fires at all.
+
 ## 2026-09-19 — four session-surfaced UI/tool bugs (banner fold, approval truncation, bash timeout)
 
 `2f291d8` · review `her-048 → her-049` · reviewer **Cursor** (approve)

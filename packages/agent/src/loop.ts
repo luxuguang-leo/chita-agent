@@ -18,6 +18,7 @@ import { ToolRegistry, ToolContext, ToolResult } from "../../tools/src/index.ts"
 import { registerBuiltinTools } from "../../tools/src/builtin.ts";
 import type { TraceEvent } from "../../session/src/trace.ts";
 import { ContextManager } from "./context.ts";
+import { reachableCompactCap } from "./compact-line.ts";
 import { classifyError } from "./errors.ts";
 import { classify } from "./guardian.ts";
 import { injectMemory, consolidateSessionMemory, RecurrenceGate } from "./memory.ts";
@@ -102,12 +103,17 @@ export interface LoopOptions {
   maxTokens?: number;
   /** Compaction ceiling for ContextManager when `compactAtTokens` is unset.
    *  Compaction triggers at 0.9×this value. Library/tests use it. Production
-   *  passes `compactAtTokens` instead (the absolute auto-compact line). */
+   *  passes `compactAtTokens` instead (the absolute auto-compact line).
+   *  Capped at reachableCompactCap(maxTokens): a ceiling the run's own spend
+   *  fuse beats would never fire. */
   contextMaxTokens?: number;
   /** Absolute auto-compact trigger (tokens). When set, ContextManager uses
    *  this count directly (thresholdRatio 1) — production passes
    *  autoCompactAt(cfg), which is already the Claude Code line
-   *  (context window − output reserve − buffer). Do not also scale it by 0.9. */
+   *  (context window − output reserve − buffer) capped at what one run can
+   *  reach. Do not also scale it by 0.9. The loop still applies the
+   *  reachability cap, so an over-high value cannot silently disable
+   *  compaction. */
   compactAtTokens?: number;
   /** M1 --print dev mode: auto-approve ask-level tools (write/bash) without a prompt.
    *  (v2.1 §2.3; WAITING_USER interactive approval is M1.5+)
@@ -166,10 +172,17 @@ export class AgentLoop {
     } else {
       this.tools = opts.tools;
     }
+    // Reachability (cur-20261206-003 finding 1): the compact line must be
+    // reachable inside ONE run, otherwise the per-run spend fuse ends the run
+    // first and compaction never fires. The cap is applied here as well as in
+    // config.autoCompactAt so a library caller that wires either field by hand
+    // still compacts instead of silently re-sending history forever.
+    const spendFuse = opts.maxTokens ?? DEFAULT_MAX_TOKENS;
+    const reachable = reachableCompactCap(spendFuse);
     this.contextManager = new ContextManager(
       opts.compactAtTokens != null
-        ? { maxTokens: opts.compactAtTokens, thresholdRatio: 1 }
-        : { maxTokens: opts.contextMaxTokens ?? opts.maxTokens },
+        ? { maxTokens: Math.min(opts.compactAtTokens, reachable), thresholdRatio: 1 }
+        : { maxTokens: Math.min(opts.contextMaxTokens ?? spendFuse, reachable) },
     );
   }
   private tools: ToolRegistry;

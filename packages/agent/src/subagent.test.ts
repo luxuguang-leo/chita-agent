@@ -221,3 +221,33 @@ test("subagent: ok:false early return still surfaces collected failures (cur-102
   expect(result?.failedApproaches).toHaveLength(1);
   expect(result?.failedApproaches?.[0].evidence).toContain("blocked by plan mode");
 });
+
+test("subagent: forwards the compaction line to its own loop (cur-20261206-003 #4)", async () => {
+  let compactions = 0;
+  let calls = 0;
+  const provider: Provider = {
+    async *chat(): AsyncIterable<StreamEvent> {
+      calls++;
+      await new Promise((r) => setTimeout(r, 1));
+      if (calls > 1) {
+        yield { kind: "done", summary: "checked the tests" };
+        return;
+      }
+      yield { kind: "message", message: { role: "assistant", content: "lorem ipsum ".repeat(2_600) } };
+    },
+  };
+  const result = await runSubagent(
+    { instruction: "investigate and run the tests", cwd: "/tmp" },
+    { makeProvider: () => provider },
+    {
+      compactAtTokens: 5_000,
+      hooks: {
+        onEvent: (ev) => {
+          if (ev.type === "context_truncated") compactions++;
+        },
+      },
+    }
+  );
+  expect(result?.ok).toBe(true);
+  expect(compactions).toBeGreaterThan(0);
+});

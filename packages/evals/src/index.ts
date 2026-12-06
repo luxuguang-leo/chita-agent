@@ -71,6 +71,12 @@ export interface RunOptions {
   provider?: Provider;
   only?: string; // comma-separated case ids
   maxIterations?: number;
+  /** Per-run spend fuse for a case run (default: the loop's own fallback). */
+  maxTokens?: number;
+  /** Absolute auto-compact line — same one the CLI/TUI use
+   *  (autoCompactAt(cfg)); the loop caps it at what one run can reach
+   *  (cur-20261206-003 finding 4). */
+  compactAtTokens?: number;
   /** Loop hooks (e.g. afterToolCall scrub) applied per case run */
   hooks?: LoopHooks;
 }
@@ -97,7 +103,11 @@ export async function runEvals(opts: RunOptions): Promise<EvalResult[]> {
           cwd: tmp,
           provider: opts.provider,
           maxIterations: opts.maxIterations ?? 20,
-          // no maxTokens: fresh fixture context + maxIterations bound (1M fallback not binding, cur-057)
+          // Same compaction line as the CLI/TUI (cur-20261206-003 finding 4).
+          // A fresh fixture is not a bound on context: one case can read its
+          // way past the line, and the loop caps it at what the fuse reaches.
+          maxTokens: opts.maxTokens,
+          compactAtTokens: opts.compactAtTokens,
           autoApproveAsk: true, // eval runs are sandboxed fixtures — allow write/bash
           hooks: opts.hooks,
         });

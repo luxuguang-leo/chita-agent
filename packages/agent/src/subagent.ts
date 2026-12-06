@@ -86,7 +86,16 @@ export interface SubagentProviderFactory {
 export async function runSubagent(
   task: SubagentTask,
   providerFactory: SubagentProviderFactory,
-  opts: { tools?: ToolRegistry; hooks?: LoopHooks } = {}
+  opts: {
+    tools?: ToolRegistry;
+    hooks?: LoopHooks;
+    /** Per-run spend fuse for the subagent's own loop. */
+    maxTokens?: number;
+    /** Absolute auto-compact line — the same one the parent run uses
+     *  (autoCompactAt(cfg)). The loop caps it at what one run can reach
+     *  (cur-20261206-003 finding 4). */
+    compactAtTokens?: number;
+  } = {}
 ): Promise<TaskResult | null> {
   const cwd = task.cwd ?? process.cwd();
   const tier = task.modelTier ?? "cheap"; // default: cheap executes
@@ -130,8 +139,11 @@ export async function runSubagent(
     // "no approval channel" → deny. Stricter than inherit (F8): a subagent
     // cannot prompt the user mid-run, so risky calls fail safe.
     maxIterations: task.maxIterations ?? 15,
-    // no maxTokens: fresh context + maxIterations bound means the loop's 1M
-    // spend-fuse fallback is never the binding limit here (cur-057)
+    // Same compaction line as the parent run (cur-20261206-003 finding 4); the
+    // loop caps it at what one run's fuse can reach. maxIterations alone is not
+    // a bound on context — a subagent can read a few large files per turn.
+    maxTokens: opts.maxTokens,
+    compactAtTokens: opts.compactAtTokens,
     tools: opts.tools,
     hooks: wrappedHooks,
   });

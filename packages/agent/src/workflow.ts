@@ -39,6 +39,14 @@ export interface WorkflowOptions {
   tools?: ToolRegistry;
   hooks?: LoopHooks;
   maxIterations?: number;
+  /** Per-run spend fuse passed to each stage's loop (default: the loop's own
+   *  fallback). Callers holding a Config pass budgetTokensFor(cfg). */
+  maxTokens?: number;
+  /** Absolute auto-compact line passed to each stage's loop. Callers holding a
+   *  Config pass autoCompactAt(cfg) — the same line the CLI/TUI use. The loop
+   *  caps it at what one run can reach, so a stage always compacts instead of
+   *  re-sending history until the fuse fires. */
+  compactAtTokens?: number;
   /** Backoff base between retries (ms); default 1000 */
   backoffMs?: number;
 }
@@ -67,7 +75,12 @@ export async function runWorkflow(
         tools: opts.tools,
         hooks: opts.hooks,
         maxIterations: opts.maxIterations ?? 20,
-        // no maxTokens: fresh context + maxIterations bound (1M fallback not binding, cur-057)
+        // Same compaction line as the CLI/TUI (cur-20261206-003 finding 4):
+        // a fresh context per stage is not a reason to skip it — one stage can
+        // still read its way past the line, and the loop caps it at what the
+        // fuse can reach.
+        maxTokens: opts.maxTokens,
+        compactAtTokens: opts.compactAtTokens,
         autoApproveAsk: true, // workflows run pipelines — allow write
       });
       lastOutcome = await loop.run(stage.task);

@@ -16,6 +16,7 @@
 import { runEvals, summarize, discoverCases, runVerifier } from "./index.ts";
 import { OpenAICompatibleProvider } from "@chita/ai/src/index.ts";
 import { scrubSecrets } from "@chita/agent/src/scrub.ts";
+import { loadConfig, inferContextWindow, budgetTokensFor, autoCompactAt, type Config } from "../../cli/src/config.ts";
 import { resolve } from "node:path";
 
 const CASES_ROOT = resolve(import.meta.dir, "../../../evals/cases");
@@ -57,11 +58,17 @@ async function main(): Promise<void> {
       process.exit(1);
     }
     const provider = new OpenAICompatibleProvider({ baseUrl, apiKey, model });
+    // Same spend fuse + compaction line as the CLI/TUI (cur-20261206-003
+    // finding 4). --model wins over config.json, so re-infer the window for
+    // the model actually in use instead of keeping the config's window.
+    const cfg: Config = { ...loadConfig(), model, contextWindow: inferContextWindow(model) };
     const results = await runEvals({
       root: CASES_ROOT,
       provider,
       only,
       maxIterations: 30,
+      maxTokens: budgetTokensFor(cfg),
+      compactAtTokens: autoCompactAt(cfg),
       // scrub tool output before it reaches the model (v2.1 F4)
       hooks: {
         beforeToolCall: async () => true,

@@ -1,5 +1,10 @@
 # 修复草案：sess-mue9vq6c 会话审阅发现（4 类问题）
 
+> **已被取代**：问题 1（压缩线与硬窗耦合、压缩从不触发）的设计与结论现在以
+> `docs/design-autocompact.md` 为准 —— 那份文档写的是最终实现（窗口公式 + 单次 run 可达性上限、
+> `compactRatio` 的 0–1 语义、以及「压缩先于 2M 熔断」的实测）。本文档只保留当时的会话事实、
+> 其余问题的跟踪清单和历史上下文；下面的「修复方案（草案）」一段不要照着做。
+
 - **状态**：P0/P1 已实现并提交，P2 待做
 - **进度**：P0 = `317df70`（soft compact + 心跳 + 卡死 + Δinput）；P1 = `07669f6`（授权单键 Enter=deny + dup-turn 去重 + `~/.chita/tmp/` 白名单 + usage 落盘 + `Users/` 清理 + `.chita/` gitignore）；P2（AGENTS.md 守则）未做
 - **来源**：对 `~/.chita/agent/sessions/--Users-luxuguang-Projects-chita-agent/sess-mue9vq6c.jsonl` 的逐行审阅（220 行，107 tool_call / 106 tool_result / 4 message / 3 usage）
