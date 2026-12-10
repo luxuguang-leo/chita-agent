@@ -111,10 +111,11 @@ type ExitShape = (r: {
 }) => ToolResult;
 
 /**
- * Async spawn core (P2): argv 直传（无 shell）、detached 进程组、timeout
- * SIGKILL、abort SIGTERM→grace→SIGKILL、1MB 有界尾、TextDecoder flush、
- * onOutput 流式。退出时把 (code, stdout, stderr, killed, timedOut) 交给
- * shape 塑形；spawn "error"（ENOENT 等）走核心统一错误、不调 shape。
+ * Async spawn core (P2): argv passed through (no shell), detached process
+ * group, timeout SIGKILL, abort SIGTERM→grace→SIGKILL, 1MB bounded tail,
+ * TextDecoder flush, streamed onOutput. On exit the (code, stdout, stderr,
+ * killed, timedOut) tuple goes to the shape callback; a spawn "error"
+ * (ENOENT, …) uses the core's uniform error path and skips the shape.
  */
 export function spawnToResult(
   argv: string[],
@@ -242,9 +243,11 @@ function bashShape(timeoutMs: number): ExitShape {
       };
     }
     if (r.code !== 0) {
-      // 分离 stdout/stderr（cursor Finding #1）：error 只放 stderr（无 stderr
-      // 则 exit code），stdout 单独放 output。loop 会拼给模型，TUI 则分字段
-      // 干净显示——否则 ls/pytest 把关键信息打在 stdout 时会被当 error 刷屏。
+      // Keep stdout/stderr separate (cursor Finding #1): `error` carries only
+      // stderr (or the exit code when stderr is empty); stdout goes to
+      // `output`. The loop stitches both for the model while the TUI renders
+      // them separately — otherwise `ls`/`pytest` noise on stdout shows up as
+      // an error row.
       const errDetail = r.stderr.trim()
         ? truncateOutput(r.stderr)
         : { output: `command exited with code ${r.code}`, truncated: false };

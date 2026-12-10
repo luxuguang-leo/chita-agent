@@ -77,9 +77,11 @@ export function briefCmd(cmd: string): string {
   return cleaned.slice(0, 80) + "…";
 }
 
-/** 命令预览（混合策略，cursor Finding #2）：复合命令（&&/||/;）显示第一段
- *  + …N more（正对 `pwd && ls` 误导）；单条长命令头 60% + 尾 40%。引号内
- *  分隔符不单独处理（MVP 朴素扫描，失败则退回 head/tail 也足够）。 */
+/** Command preview (mixed strategy, cursor Finding #2): for compound commands
+ *  (&&/||/;) show the first segment + …N more (that is what makes `pwd && ls`
+ *  misleading); for a single long command show 60% head + 40% tail.
+ *  Separators inside quotes are not special-cased (naive MVP scan; falling
+ *  back to head/tail is good enough). */
 export function cmdPreview(cmd: string): string {
   const MAX = 42;
   const segs = cmd.split(/\s*&&\s*|\s*\|\|\s*|;\s*/).filter((s) => s.trim());
@@ -90,7 +92,7 @@ export function cmdPreview(cmd: string): string {
   }
   if (cmd.length > MAX) {
     const headLen = Math.floor(MAX * 0.6);
-    const tailLen = MAX - headLen - 1; // -1 留给 …
+    const tailLen = MAX - headLen - 1; // -1 for the ellipsis
     return `${cmd.slice(0, headLen)}…${cmd.slice(-tailLen)}`;
   }
   return cmd;

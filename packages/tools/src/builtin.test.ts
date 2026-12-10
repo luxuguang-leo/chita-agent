@@ -30,9 +30,9 @@ test("write tool: absolute path is NOT nested under cwd (join→resolve fix)", a
     { cwd: repo, permission: "allow" }
   );
   expect(r.ok).toBe(true);
-  // 内容真的写到了绝对路径本身（不是嵌套在 cwd 下）
+  // The content really landed at the absolute path itself (not nested under cwd)
   expect(readFileSync(absFile, "utf-8")).toBe("hello");
-  // 没有嵌套的 Users/... 假路径（旧 join() bug 的产物）
+  // No nested Users/... fake path (artefact of the old join() bug)
   expect(existsSync(join(repo, "Users"))).toBe(false);
   rmSync(repo, { recursive: true, force: true });
 });
@@ -318,7 +318,7 @@ test("shellToolShape: abort mid-run returns interrupted", async () => {
   expect(result.error).toBe("interrupted");
 });
 
-test("bash failure: error holds only stderr, stdout goes to output (stdout/stderr 分离)", async () => {
+test("bash failure: error holds only stderr, stdout goes to output (stdout/stderr split)", async () => {
   const registry = makeRegistry();
   const r = await registry.execute(
     "bash",
@@ -326,9 +326,10 @@ test("bash failure: error holds only stderr, stdout goes to output (stdout/stder
     { cwd: "/tmp", permission: "allow" }
   );
   expect(r.ok).toBe(false);
-  // error 只放 stderr，不再把 stdout 混进来（ls 输出被当 error 刷屏的根因）
+  // error holds only stderr; stdout no longer leaks in (root cause of ls
+  // output flooding the error field)
   expect(r.error).toContain("stderr-content");
   expect(r.error).not.toContain("stdout-content");
-  // stdout 单独放 output，loop 会拼给模型
+  // stdout goes to output on its own; the loop stitches it for the model
   expect(r.output).toContain("stdout-content");
 });

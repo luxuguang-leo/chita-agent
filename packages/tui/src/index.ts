@@ -160,9 +160,10 @@ export async function startTui(opts: TuiOptions = {}): Promise<void> {
   const messagesBox = new Box();
   const messageScroll = new ScrollView(messagesBox, { follow: "end" });
 
-  // tool 行内联到消息流（design-tui-inline-tools.md）：assistant 主叙事 +
-  // tool dim 脚注交错滚动，单一 ScrollView，不再拆独立 strip（之前拆出去
-  // 导致「双叙事线」割裂，用户觉得少了实时滚动/像卡住）。
+  // Tool rows are inlined into the message flow (design-tui-inline-tools.md):
+  // the assistant narrative and dim tool footnotes scroll together in one
+  // ScrollView instead of a separate strip (splitting them produced two
+  // narratives and made the UI feel frozen / short on live updates).
 
   // Editor with slash-command + @file autocomplete (T2)
   const id = (s: string) => s;
@@ -237,9 +238,10 @@ export async function startTui(opts: TuiOptions = {}): Promise<void> {
   // the next input line resolves it (allow/deny/timeout). Non-null only while
   // the loop awaits onPermissionRequest.
   let approvalWaiter: { resolve: (allow: boolean) => void; toolName: string; reason: string } | null = null;
-  // 本次会话放行白名单（按 guardian reason）：弹窗选「本次会话放行」后，
-  // 同 reason 的危险操作不再弹窗，直接放行（参考 hermes 的 "Allow this
-  // session"）。进程级，不跨会话持久化。
+  // Per-session allow list keyed by guardian reason: after choosing "allow
+  // for this session" in the prompt, dangerous actions with the same reason
+  // skip the prompt (cf. Hermes' "Allow this session"). Process-level; not
+  // persisted across sessions.
   const sessionAllow = new Set<string>();
 
   // --- cur-058 spinner state (waiting indicator) ---
@@ -266,7 +268,7 @@ export async function startTui(opts: TuiOptions = {}): Promise<void> {
    *  last MAX_TAIL_LINES lines, ANSI-sanitized. Filled by onToolOutput,
    *  rendered by the 120ms spinner tick — never requestRender'd directly. */
   let runningTailBuf = "";
-  // --- cur-xxx 卡死检测: rolling window of the last tool results — ≥3 failures
+  // --- cur-xxx stuck detection: rolling window of the last tool results — ≥3 failures
   // in 6 calls warns the user (a stuck agent re-tries failing probe scripts
   // interleaved with trivial oks, so a bare "3 consecutive" never fires).
   const TOOL_FAIL_WINDOW = 6;
@@ -279,18 +281,21 @@ export async function startTui(opts: TuiOptions = {}): Promise<void> {
   // last tool results per name (for /tool <name> full expansion, cur-042)
   const toolResults = new Map<string, { ok: boolean; output?: string; error?: string }>();
   const lastToolCmd = new Map<string, string>(); // callId -> command (omp-style pairing)
-  const toolStartTs = new Map<string, number>(); // callId -> start ts（✓/✗ 耗时）
-  /** recon 读操作：成功时静默（不追加结果行），只保留运行瞬间的 spinner。
-   *  read/ls/grep/glob 在 recon 时刷屏是 tool 噪音的主要来源（用户反馈）。 */
+  const toolStartTs = new Map<string, number>(); // callId -> start ts (✓/✗ duration)
+  /** Recon reads: stay quiet on success (no result row), leaving only the
+   *  spinner while running. read/ls/grep/glob are the main source of tool
+   *  noise during recon (user feedback). */
   const EXPLORATORY_TOOLS = new Set(["read", "ls", "grep", "glob"]);
-  /** 连续同类成功 tool 折叠（cursor her-004 预告）：agent 连跑 8 条
-   *  `cd … && …` 时折成 `bash ×8 · cd …`。失败或 assistant 文本打断折叠。 */
+  /** Fold consecutive successful calls of the same tool (planned in cursor
+   *  her-004): eight `cd … && …` runs collapse into `bash ×8 · cd …`.
+   *  A failure or assistant text breaks the fold. */
   let lastToolGroup: { name: string; count: number; text: string; row: Markdown } | null = null;
   let bannerCount = 0; // consecutive decorative echo banners (folded)
   /** Pending assistant message being streamed (updated in place, not new rows) */
   let streamingText: Markdown | null = null;
-  /** 消息流里的动态活动占位行（thinking/running…）：模型思考或工具执行时，
-   *  消息流不再静止——用户反馈「少了实时滚动，以为卡住」。首 token 出来后移除。 */
+  /** Dynamic activity row in the message flow (thinking/running…): while the
+   *  model thinks or a tool runs the flow is no longer static — users said it
+   *  felt frozen. Removed once the first token arrives. */
   let activityLine: Markdown | null = null;
   let streamingBuffer = "";
   /** True once the provider emitted any message THIS turn (cur-056): guards
@@ -323,8 +328,9 @@ export async function startTui(opts: TuiOptions = {}): Promise<void> {
     system: gray,
   };
 
-  /** 授权弹窗面板（参考 hermes approval overlay）：独立覆盖层 + 手绘边框，
-   *  完整命令换行展示，↑/↓/数字选择。不会被消息流冲掉。 */
+  /** Approval panel (cf. Hermes approval overlay): standalone overlay with a
+   *  hand-drawn border, the full command wrapped, ↑/↓/number selection. The
+   *  message flow cannot scroll it away. */
   class ApprovalPanel implements Component {
     private sel = 0;
     private readonly opts = ["放行一次", "本次会话放行", "拒绝"] as const;
@@ -396,11 +402,12 @@ export async function startTui(opts: TuiOptions = {}): Promise<void> {
     }
   }
 
-  /** 内联 tool 行 + 连续同类折叠（design-tui-inline-tools.md）：
-   *  - 失败：✗ 开头 bright，单独落行，打断折叠
-   *  - 同类连续成功：折成 `name ×N · text ✓`（更新上一行）
-   *  - 异类成功：新行 dim
-   *  text 是「命令预览 + 耗时」，不含 ✓/✗。 */
+  /** Inline tool rows + same-tool folding (design-tui-inline-tools.md):
+   *  - failure: starts with ✗, bright, own row, breaks the fold
+   *  - consecutive successes of the same tool: fold into `name ×N · text ✓`
+   *    (update the previous row)
+   *  - success of a different tool: new dim row
+   *  `text` is "command preview + duration", without ✓/✗. */
   function appendToolRow(name: string, text: string, failed: boolean): void {
     if (failed) {
       const row = new Markdown(`✗ ${text}`, 0, 0, mdTheme, { color: brightWhite });
@@ -409,8 +416,9 @@ export async function startTui(opts: TuiOptions = {}): Promise<void> {
     } else if (
       lastToolGroup &&
       lastToolGroup.name === name &&
-      // 仅当折叠行仍是消息流最后一行时才继续折（cursor Finding #1）：否则
-      // 中间插入了 activityLine/running/assistant/banner 后，折「跨过占位」会怪。
+      // Only keep folding while the folded row is still the last line of the
+      // message flow (cursor Finding #1): folding across an activityLine /
+      // running row / assistant text / banner would look wrong.
       messagesBox.children[messagesBox.children.length - 1] === lastToolGroup.row
     ) {
       lastToolGroup.count++;
@@ -426,8 +434,9 @@ export async function startTui(opts: TuiOptions = {}): Promise<void> {
 
   function appendMessage(role: string, content: string): void {
     if (role === "tool") {
-      // 内联 tool 脚注：无 role 前缀，成功 dim、失败（✗ 开头）bright 醒目
-      // （design-tui-inline-tools.md：assistant 主叙事 + tool 脚注单一消息流）
+      // Inline tool footnote: no role prefix; success is dim, failure
+      // (starts with ✗) is bright (design-tui-inline-tools.md: assistant
+      // narrative + tool footnotes in one message flow).
       const color = content.startsWith("✗") ? brightWhite : dim;
       messagesBox.addChild(new Markdown(content, 0, 0, mdTheme, { color }));
     } else {
@@ -469,10 +478,10 @@ export async function startTui(opts: TuiOptions = {}): Promise<void> {
   /** Streaming: accumulate into one row, update in place (cur-033 #3 refinement) */
   function appendStreamed(content: string): void {
     streamingBuffer += content;
-    // assistant 文本打断 tool 折叠（下一次 tool 从新行开始）
+    // Assistant text breaks tool folding (the next tool starts a new row)
     lastToolGroup = null;
     if (!streamingText) {
-      // 首 token 出来：移除活动占位行（thinking spinner），换成真实流式文本
+      // First token arrived: drop the activity row (thinking spinner) and show the real stream
       if (activityLine) {
         if (messagesBox.children.includes(activityLine)) messagesBox.removeChild(activityLine);
         activityLine = null;
@@ -493,7 +502,7 @@ export async function startTui(opts: TuiOptions = {}): Promise<void> {
     // first streamed token), there is nothing new to persist — writing the
     // stale last-assistant message + unchanged usage here is what polluted
     // the stuck session's tape with repeated
-    // "让我再看几个关键 references…" / "let me check a few more key references…".
+    // "let me check a few more key references…" repeated over and over.
     if (!streamedThisTurn) {
       // persist usage FIRST even when no text streamed this turn — a pure
       // tool-call turn must still snapshot the counter for /resume (cur-xxx:
@@ -594,9 +603,11 @@ export async function startTui(opts: TuiOptions = {}): Promise<void> {
     const elapsed = Math.max(0, Math.floor((Date.now() - spinnerStart) / 1000));
     const frame = SPINNER_FRAMES[spinnerFrame % SPINNER_FRAMES.length];
     setStatus(` | ${frame} ${spinnerLabel} (${elapsed}s)`);
-    // 消息流里的活动占位行：模型思考（首 token 前）或读结果时，在消息流底部
-    // 显示动态 spinner，否则用户看到静止界面会以为卡住（cur-xxx）。TOOL_CALL
-    // 时 runningToolLine 已在消息流显示，跳过以避免重复（cursor Finding #1）。
+    // Activity row in the message flow: while the model thinks (before the
+    // first token) or reads results, show a spinner at the bottom of the flow;
+    // a static screen reads as frozen (cur-xxx). During TOOL_CALL the
+    // runningToolLine already shows, so skip to avoid a duplicate row
+    // (cursor Finding #1).
     if (!streamingText && !runningToolLine) {
       const label = spinnerLabel || "thinking";
       const text = `${frame} ${label} (${elapsed}s)`;
@@ -663,7 +674,7 @@ export async function startTui(opts: TuiOptions = {}): Promise<void> {
    *  approval decision (F3). */
   const APPROVAL_TIMEOUT_MS = 5 * 60 * 1000;
 
-  /** 卡死检测 (cur-xxx): rolling window of the last TOOL_FAIL_WINDOW tool
+  /** Stuck detection (cur-xxx): rolling window of the last TOOL_FAIL_WINDOW tool
    *  results. ≥TOOL_FAIL_THRESHOLD failures warns once — a stuck agent
    *  re-tries failing probe scripts interleaved with trivial oks, so a bare
    *  "3 consecutive failures" never fires. Reset when the window clears. */
@@ -703,14 +714,15 @@ export async function startTui(opts: TuiOptions = {}): Promise<void> {
             : typeof args.path === "string" ? args.path
             : typeof args.pattern === "string" ? args.pattern
             : "";
-          // 本次会话已放行同类风险操作 → 直接放行，不再弹窗（参考 hermes
-          // "Allow this session"，按 guardian reason 粒度）。
+          // Same guardian reason was allowed for this session → allow without
+          // a prompt (cf. Hermes "Allow this session"; per-reason granularity).
           if (sessionAllow.has(reason)) return Promise.resolve(true);
           const m = reason.match(/^guardian\[(\w+)\]:\s*(.*)$/);
           const label = m ? categoryLabel(m[1] as GuardianCategory) : "风险操作";
           const why = m ? m[2] : reason;
-          // 参考 hermes approval overlay：独立覆盖层 + 完整命令 + ↑/↓/数字
-          // 选择，不会被消息流冲掉。Esc/Ctrl+C 走全局 cancelTurn → deny。
+          // Mirrors the Hermes approval overlay: standalone layer, full
+          // command, ↑/↓/number selection; the message flow cannot hide it.
+          // Esc/Ctrl+C go through the global cancelTurn → deny.
           const panel = new ApprovalPanel(formatApprovalCommand(cmd), label, why);
           const overlay = tui.showOverlay(panel, { anchor: "center", maxHeight: "80%" });
           return new Promise<boolean>((resolve) => {
@@ -762,8 +774,8 @@ export async function startTui(opts: TuiOptions = {}): Promise<void> {
   /** Brief command for the tool line: strip redirection/noise, keep the first
    *  80 chars (fold the tail). 'ls -la ~/.agents 2>/dev/null; echo ---' ->
    *  'ls -la ~/.agents'. The old 2-word cut ('sed -n 1,60p file' -> 'sed -n…')
-   *  lost the target and made the running-tool row useless (cur-xxx: "卡住
-   *  不知道在干啥"). Full command stays in /tool. */
+   *  lost the target and made the running-tool row useless (cur-xxx: "stuck,
+   *  no idea what it is doing"). Full command stays in /tool. */
   /** Condensed tool summary for the message area (omp/hermes style): skip
    *  decoration-only lines (===, ---, ***, ...), extract "=== TITLE ==="
    *  markers, append line count when the output is long. Full output stays
@@ -812,8 +824,9 @@ export async function startTui(opts: TuiOptions = {}): Promise<void> {
             // running-tool indicator row (cur-058): spins with the status bar
             // until the tool_result arrives and replaces it
             if (!runningToolLine) {
-              // 移除残留的 thinking/reading 占位行（cursor Finding #1）：否则
-              // TOOL_CALL 时消息流会同时出现 activityLine + running 两行。
+              // Remove a leftover thinking/reading placeholder (cursor
+              // Finding #1): otherwise TOOL_CALL renders both activityLine and
+              // the running row.
               if (activityLine) {
                 if (messagesBox.children.includes(activityLine)) messagesBox.removeChild(activityLine);
                 activityLine = null;
@@ -861,8 +874,9 @@ export async function startTui(opts: TuiOptions = {}): Promise<void> {
                 appendMessage("tool", `bash ×${bannerCount} banner lines`);
                 bannerCount = 0;
               }
-              // 探索类工具成功时静默：recon 的 read/ls 刷屏是主要噪音源。
-              // 失败仍显示（失败重要，可能卡死循环）。
+              // Quiet on successful exploratory tools: recon read/ls spam is
+              // the main noise source. Failures still show (they matter and
+              // may signal a stuck loop).
               const quiet = ev.ok && EXPLORATORY_TOOLS.has(ev.toolName);
               if (!quiet) {
                 if (ev.ok) {
@@ -908,18 +922,19 @@ export async function startTui(opts: TuiOptions = {}): Promise<void> {
     // record non-slash task prompts in editor history (↑↓ navigation)
     if (!value.startsWith("/")) input.addToHistory(value);
     if (running) {
-      // steering（不是 FIFO 排队）：agent 跑着时用户再输入，应该中途转向——
-      // loop.steer 在下一轮迭代边界注入 [steer] 系统消息，让模型看到「用户
-      // 中途说：给方案」。之前只排队，用户「接着输入让他给方案」不会转向。
+      // Steering (not FIFO queueing): while the agent runs, new input should
+      // change direction mid-turn. loop.steer injects a [steer] system message
+      // at the next iteration boundary so the model sees "the user said: give
+      // me a plan". Queueing alone never steered.
       if (value.startsWith("/")) {
         appendMessage("system", "⏳ turn 运行中，斜杠命令请等结束后再发");
         return;
       }
       const st = loop?.state ?? "IDLE";
       if (st === "DONE" || st === "CANCELLED" || st === "ERROR") {
-        // turn 已结束但 running 标志还没清：入队，外层 finally 会 drain——
-        // 不要嵌套 handleTurn（cursor Finding #1：会和外层 finally 的
-        // running=false 竞态）。
+        // Turn finished but the running flag is not cleared yet: enqueue; the
+        // outer finally drains it — do not nest handleTurn (cursor Finding #1:
+        // race with the outer finally's running=false).
         pendingInputs.push(value);
       } else {
         loop?.steer(value);
@@ -1238,9 +1253,10 @@ export async function startTui(opts: TuiOptions = {}): Promise<void> {
   /** Abort the running turn and deny a pending approval. Shared by Ctrl+C and
    *  Esc so both cancel identically; the queue is returned to the editor by
    *  handleTurn's finally. Returns false when nothing is cancellable. */
-  /** 拒绝当前授权弹窗（只 deny，不取消回合）。Esc 用它，与面板选项「拒绝」
-   *  语义一致（cursor Finding #1：Esc 不该 abort 整个 turn）。Ctrl+C 仍走
-   *  cancelTurn（deny + 取消回合）。 */
+  /** Deny the current approval prompt (deny only, do not cancel the turn).
+   *  Esc uses this, matching the panel's "deny" option (cursor Finding #1:
+   *  Esc must not abort the whole turn). Ctrl+C still goes through
+   *  cancelTurn (deny + cancel the turn). */
   const denyApproval = (): void => {
     if (!approvalWaiter) return;
     const w = approvalWaiter;
@@ -1288,7 +1304,7 @@ export async function startTui(opts: TuiOptions = {}): Promise<void> {
     // Esc = cancel the running turn (pi/Codex). Don't steal it while the
     // autocomplete menu is open — there the editor uses Esc to close the menu.
     // While an approval overlay is up, Esc only DENIES (does not abort the
-    // turn) — matches the panel's "Esc 拒绝" label (cursor Finding #1).
+    // turn) — matches the panel's "Esc = deny" label (cursor Finding #1).
     if (running && cancelCurrent && !input.isShowingAutocomplete() && matchesKey(data, "escape")) {
       if (approvalWaiter) denyApproval();
       else cancelTurn();
