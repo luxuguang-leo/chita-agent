@@ -26,3 +26,8 @@ test("--plan and --judge still select those modes", () => {
   expect(parseTaskArgs(["--plan", "read this"]).task).toBe("read this");
   expect(parseTaskArgs(["--judge", "check it"]).judge).toBe(true);
 });
+
+test("mode flags after the task starts stay inside the task", () => {
+  expect(parseTaskArgs(["git", "log", "-p"]).task).toBe("git log -p");
+  expect(parseTaskArgs(["run", "--plan"]).task).toBe("run --plan");
+});

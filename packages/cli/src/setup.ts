@@ -27,6 +27,10 @@ export const PROVIDERS: ProviderChoice[] = [
   { id: "gemini", label: "Google Gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", defaultModel: "gemini-3.5-flash-lite" },
 ];
 
+/** Secret-looking keys must never be written back to config.json, even if a
+ *  previous hand edit left one there. Everything else is preserved. */
+const SECRET_KEY_RE = /^(api[-_]?key|token|secret|password|authorization)$/i;
+
 /** Pure: fold a provider choice into a config object.
  *  `provider` stays `openai-compatible` (the only implementation).
  *  A non-empty baseUrl is stored as given; a blank one is removed so
@@ -38,8 +42,11 @@ export function applyProviderToConfig(
 ): Record<string, unknown> {
   const baseUrl = (overrides?.baseUrl ?? choice.baseUrl).trim();
   const model = (overrides?.model ?? choice.defaultModel).trim();
+  const safe = Object.fromEntries(
+    Object.entries(existing).filter(([k]) => !SECRET_KEY_RE.test(k))
+  );
   const next: Record<string, unknown> = {
-    ...existing,
+    ...safe,
     provider: "openai-compatible",
     model: model || existing.model,
   };

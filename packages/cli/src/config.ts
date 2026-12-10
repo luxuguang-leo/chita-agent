@@ -57,7 +57,7 @@ export const DEFAULT_BASE_URL = "https://api.deepseek.com/v1";
 /** Resolve the endpoint a provider should call. Trim only — a non-empty
  *  dirty value is passed through, never rewritten to the default. */
 export function baseUrlFor(cfg: Config): string {
-  const v = (cfg.baseUrl ?? "").trim();
+  const v = typeof cfg.baseUrl === "string" ? cfg.baseUrl.trim() : "";
   return v || DEFAULT_BASE_URL;
 }
 

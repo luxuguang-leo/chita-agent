@@ -115,3 +115,18 @@ test("makeWorkerProvider calls the baseUrl from config, and a new config changes
     b.stop();
   }
 });
+
+test("a non-string baseUrl falls back instead of throwing", () => {
+  expect(baseUrlFor({ ...DEFAULT_CONFIG, baseUrl: 123 as unknown as string })).toBe(DEFAULT_BASE_URL);
+});
+
+test("persisting a provider drops secret-looking keys from existing config", () => {
+  const choice = PROVIDERS.find((p) => p.id === "glm")!;
+  const next = applyProviderToConfig(
+    { provider: "openai-compatible", model: "old", permissionDefault: "allow", apiKey: "sk-should-not-load", token: "t" },
+    choice
+  );
+  expect("apiKey" in next).toBe(false);
+  expect("token" in next).toBe(false);
+  expect(next.permissionDefault).toBe("allow");
+});

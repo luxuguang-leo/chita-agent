@@ -17,12 +17,15 @@ export function parseTaskArgs(args: string[]): TaskArgs {
   let judge = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
-    if (a === "-p" || a === "--print") continue;
-    if (a === "--plan") {
+    // Mode flags only count before the task starts, so an unquoted task like
+    // `git log -p` keeps its `-p` instead of losing it to flag parsing.
+    const beforeTask = rest.length === 0;
+    if ((a === "-p" || a === "--print") && beforeTask) continue;
+    if (a === "--plan" && beforeTask) {
       plan = true;
       continue;
     }
-    if (a === "--judge") {
+    if (a === "--judge" && beforeTask) {
       judge = true;
       continue;
     }
