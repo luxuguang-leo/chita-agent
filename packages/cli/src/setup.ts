@@ -6,7 +6,7 @@
  * key, write ~/.chita/.env. Mirrors the "select model, input API key" flow.
  */
 
-import { mkdirSync, writeFileSync, readFileSync, readSync } from "node:fs";
+import { chmodSync, mkdirSync, writeFileSync, readFileSync, readSync } from "node:fs";
 import { dirname } from "node:path";
 import { CONFIG_DIR, DEFAULT_CONFIG, loadConfig } from "./config.ts";
 
@@ -285,7 +285,10 @@ export async function runSetup(): Promise<{ ok: boolean; message: string }> {
   // 5. write ~/.chita/.env (chita's own key file; NOT hermes')
   mkdirSync(CONFIG_DIR, { recursive: true });
   const envPath = `${CONFIG_DIR}/.env`;
-  writeFileSync(envPath, `CHITA_API_KEY=${key}\n`);
+  // 0600: the key is a credential, not world-readable config. mode only
+  // applies on create, so chmod as well when the file already exists.
+  writeFileSync(envPath, `CHITA_API_KEY=${key}\n`, { mode: 0o600 });
+  chmodSync(envPath, 0o600);
   // Endpoint and model land in config.json. Previously only the key was
   // written, so kimi/glm/ollama (and now gemini) never left DeepSeek.
   persistProviderChoice(`${CONFIG_DIR}/config.json`, provider, { baseUrl: chosenBase, model });
