@@ -6,7 +6,7 @@
  * - --run: execute each case's instruction through the agent with a real
  *   OpenAI-compatible provider (CHITA_API_KEY env), then verify
  * - --only <ids>: comma-separated case filter
- * - --base-url <url>: provider endpoint (default https://api.deepseek.com/v1)
+ * - --base-url <url>: provider endpoint (default DEFAULT_BASE_URL, DeepSeek)
  * - --model <name>: model (default deepseek-chat)
  *
  * Security: --run attaches the afterToolCall scrub hook (v2.1 F4) so tool
@@ -16,7 +16,7 @@
 import { runEvals, summarize, discoverCases, runVerifier } from "./index.ts";
 import { OpenAICompatibleProvider } from "@chita/ai/src/index.ts";
 import { scrubSecrets } from "@chita/agent/src/scrub.ts";
-import { loadConfig, inferContextWindow, budgetTokensFor, autoCompactAt, type Config } from "../../cli/src/config.ts";
+import { loadConfig, inferContextWindow, budgetTokensFor, autoCompactAt, DEFAULT_BASE_URL, type Config } from "../../cli/src/config.ts";
 import { resolve } from "node:path";
 
 const CASES_ROOT = resolve(import.meta.dir, "../../../evals/cases");
@@ -26,7 +26,7 @@ const onlyIdx = args.indexOf("--only");
 const only = onlyIdx > -1 ? args[onlyIdx + 1] : undefined;
 const runMode = args.includes("--run");
 const baseUrlIdx = args.indexOf("--base-url");
-const baseUrl = baseUrlIdx > -1 ? args[baseUrlIdx + 1] : "https://api.deepseek.com/v1";
+const baseUrl = baseUrlIdx > -1 ? args[baseUrlIdx + 1] : DEFAULT_BASE_URL;
 const modelIdx = args.indexOf("--model");
 const model = modelIdx > -1 ? args[modelIdx + 1] : "deepseek-chat";
 

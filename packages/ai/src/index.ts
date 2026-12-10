@@ -67,6 +67,32 @@ export interface OpenAIStreamChunk {
   usage?: { prompt_tokens: number; completion_tokens: number; total_tokens: number };
 }
 
+/** Gemini's OpenAI-compatible endpoint rejects a request whose last turn is
+ *  the model's ("Requests ending with a model turn are not supported").
+ *  The done-gate is a trailing system message after an assistant reply, which
+ *  Gemini treats as ending on a model turn. Re-role that trailing system
+ *  message as user; if the conversation ends on the assistant itself, append
+ *  a user nudge. Other endpoints are left untouched. */
+export function messagesForEndpoint(baseUrl: string, messages: ChatMessage[]): ChatMessage[] {
+  if (!baseUrl.includes("generativelanguage.googleapis.com")) return messages;
+  const last = messages[messages.length - 1];
+  if (!last || last.role === "user") return messages;
+  // A trailing system gate is the model's cue; Gemini ignores it and then
+  // sees the assistant turn as the end. Re-role it as the user turn.
+  if (last.role === "system") {
+    return [...messages.slice(0, -1), { ...last, role: "user" }];
+  }
+  // assistant text, a tool call, or a tool result: the request must still
+  // end on a user turn or Gemini returns 400.
+  return [
+    ...messages,
+    {
+      role: "user",
+      content: "Continue. If the task is finished, call the done tool with a summary.",
+    },
+  ];
+}
+
 /** Map internal ChatMessage to OpenAI wire format */
 export function toOpenAIMessages(messages: ChatMessage[]): Record<string, unknown>[] {
   return messages.map((m) => {
@@ -104,7 +130,7 @@ export class OpenAICompatibleProvider {
     const maxTokens = this.cfg.maxTokens ?? inferMaxTokens(this.cfg.model);
     const body: Record<string, unknown> = {
       model: this.cfg.model,
-      messages: toOpenAIMessages(messages),
+      messages: toOpenAIMessages(messagesForEndpoint(this.cfg.baseUrl, messages)),
       stream: true,
     };
     if (maxTokens !== undefined) body.max_tokens = maxTokens;

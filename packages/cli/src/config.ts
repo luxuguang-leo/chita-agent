@@ -38,6 +38,9 @@ export interface Config {
    *  earlier than the Claude Code buffer formula — a value whose line sits
    *  above that formula is ignored. Range (0, 1]. */
   compactRatio?: number;
+  /** OpenAI-compatible endpoint. Empty or missing falls back to DeepSeek
+   *  via baseUrlFor(); a non-empty value is used as written (trim only). */
+  baseUrl?: string;
 }
 
 export const DEFAULT_CONFIG: Config = {
@@ -46,6 +49,17 @@ export const DEFAULT_CONFIG: Config = {
   permissionDefault: "ask",
   contextWindow: 131_072,
 };
+
+/** Used when config.baseUrl is missing or blank. DeepSeek stays the default
+ *  so an old config.json (no baseUrl key) keeps talking to DeepSeek. */
+export const DEFAULT_BASE_URL = "https://api.deepseek.com/v1";
+
+/** Resolve the endpoint a provider should call. Trim only — a non-empty
+ *  dirty value is passed through, never rewritten to the default. */
+export function baseUrlFor(cfg: Config): string {
+  const v = (cfg.baseUrl ?? "").trim();
+  return v || DEFAULT_BASE_URL;
+}
 
 /** Tokens held back for the model's reply / the compaction summary.
  *  Claude Code: min(model max output, 20_000). chita has no per-model
@@ -61,7 +75,7 @@ export const CONFIG_DIR = `${process.env.HOME}/.chita`;
 export const CONFIG_PATH = `${CONFIG_DIR}/config.json`;
 
 /** Whitelist: config.json only accepts these keys; unknown keys (e.g. apiKey) never enter memory */
-const CONFIG_KEYS = ["provider", "model", "permissionDefault", "contextWindow", "budgetTokens", "compactTokens", "compactRatio"] as const;
+const CONFIG_KEYS = ["provider", "model", "permissionDefault", "contextWindow", "budgetTokens", "compactTokens", "compactRatio", "baseUrl"] as const;
 
 /** Absolute token count at which auto-compact fires.
  *
@@ -152,22 +166,28 @@ export function inferContextWindow(model: string): number {
   return DEFAULT_CONFIG.contextWindow;
 }
 
+/** Whitelist-pick a config object. Unknown keys (apiKey, notes, …) never
+ *  enter memory. contextWindow is inferred from the model when absent. */
+export function configFromRaw(parsed: Record<string, unknown>): Config {
+  const picked: Record<string, unknown> = {};
+  for (const k of CONFIG_KEYS) {
+    if (k in parsed) picked[k] = parsed[k];
+  }
+  const cfg = { ...DEFAULT_CONFIG, ...(picked as Partial<Config>) };
+  // explicit config wins; otherwise infer from the model name
+  if (!("contextWindow" in parsed)) {
+    cfg.contextWindow = inferContextWindow((parsed.model as string) ?? cfg.model);
+  }
+  return cfg;
+}
+
 /** Load config; returns defaults if file is missing (never auto-creates; only init writes).
  *  contextWindow defaults by model when not explicitly set. */
 export function loadConfig(): Config {
   try {
     const raw = readFileSync(CONFIG_PATH, "utf-8");
     const parsed = JSON.parse(raw) as Record<string, unknown>;
-    const picked: Record<string, unknown> = {};
-    for (const k of CONFIG_KEYS) {
-      if (k in parsed) picked[k] = parsed[k];
-    }
-    const cfg = { ...DEFAULT_CONFIG, ...(picked as Partial<Config>) };
-    // explicit config wins; otherwise infer from the model name
-    if (!("contextWindow" in parsed)) {
-      cfg.contextWindow = inferContextWindow((parsed.model as string) ?? cfg.model);
-    }
-    return cfg;
+    return configFromRaw(parsed);
   } catch {
     return DEFAULT_CONFIG;
   }

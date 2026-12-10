@@ -31,9 +31,9 @@ import { categoryLabel, type GuardianCategory } from "../../agent/src/guardian.t
 import { friendlyError } from "../../agent/src/errors.ts";
 import { runJudge } from "../../agent/src/judge.ts";
 import { JudgeBudget } from "../../agent/src/judge.ts";
-import { OpenAICompatibleProvider } from "../../ai/src/index.ts";
 import { scrubSecrets } from "../../agent/src/scrub.ts";
 import { loadConfig, apiKey, budgetTokensFor, autoCompactAt } from "../../cli/src/config.ts";
+import { makeWorkerProvider } from "../../cli/src/provider.ts";
 import { renderBanner } from "../../cli/src/banner.ts";
 import { VERSION } from "../../cli/src/index.ts";
 import {
@@ -132,7 +132,7 @@ export async function startTui(opts: TuiOptions = {}): Promise<void> {
     })
   );
 
-  const cfg = loadConfig();
+  let cfg = loadConfig();
   let key = apiKey();
   if (!key) {
     // first-run guidance before entering the TUI
@@ -144,14 +144,14 @@ export async function startTui(opts: TuiOptions = {}): Promise<void> {
     }
     console.log(`\n✓ ${setup.message}\n`);
     key = apiKey();
+    cfg = loadConfig();
     if (!key) {
       console.error("setup completed but key not readable — check ~/.chita/.env");
       process.exit(1);
     }
   }
 
-  const makeProvider = () =>
-    new OpenAICompatibleProvider({ baseUrl: "https://api.deepseek.com/v1", apiKey: key, model: cfg.model });
+  const makeProvider = () => makeWorkerProvider(cfg, key as string);
 
   // --- TUI primitives ---
   const terminal = new ProcessTerminal();
@@ -1010,11 +1010,7 @@ export async function startTui(opts: TuiOptions = {}): Promise<void> {
             appendMessage("system", "/goal: judge budget exhausted (max 3/session or $10/month)");
             return;
           }
-          const judgeProvider = new OpenAICompatibleProvider({
-            baseUrl: "https://api.deepseek.com/v1",
-            apiKey: key!, // non-null: TUI exits if CHITA_API_KEY missing at start
-            model: judgeModel,
-          });
+          const judgeProvider = makeWorkerProvider(cfg, key as string, judgeModel);
           appendMessage("system", `/goal: judging with ${judgeModel}...`);
           running = true; // judge is a long op — block re-entrancy (cur-038)
           startSpinner("judging", false); // pinned label: loop isn't running here

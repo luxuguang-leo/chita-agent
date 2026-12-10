@@ -10,9 +10,10 @@
  */
 
 import { loadConfig, initConfig, apiKey, CONFIG_PATH, budgetTokensFor, autoCompactAt } from "./config.ts";
+import { makeWorkerProvider } from "./provider.ts";
+import { parseTaskArgs } from "./print-args.ts";
 import { AgentLoop } from "@chita/agent/src/loop.ts";
 import { friendlyError } from "@chita/agent/src/errors.ts";
-import { OpenAICompatibleProvider } from "@chita/ai/src/index.ts";
 import { scrubSecrets } from "@chita/agent/src/scrub.ts";
 import { runJudge } from "@chita/agent/src/judge.ts";
 import { listRecentSessions, formatAge, readSessionMeta } from "../../session/src/session-tree.ts";
@@ -33,8 +34,8 @@ function runInit(): void {
   );
 }
 
-async function runAgent(task: string, opts: { plan?: boolean; judge?: boolean }): Promise<void> {
-  const cfg = loadConfig();
+async function runAgent(task: string, opts: { plan?: boolean; judge?: boolean; model?: string }): Promise<void> {
+  let cfg = loadConfig();
   let key = apiKey();
   if (!key) {
     // first-run guidance: interactive setup (like Claude Code /login)
@@ -47,18 +48,16 @@ async function runAgent(task: string, opts: { plan?: boolean; judge?: boolean })
     }
     console.log(`\n✓ ${setup.message}`);
     key = apiKey(); // re-read from ~/.chita/.env
+    cfg = loadConfig(); // setup just wrote provider baseUrl + model
     if (!key) {
       console.error("setup completed but key not readable — check ~/.chita/.env");
       process.exit(1);
     }
   }
+  if (opts.model) cfg = { ...cfg, model: opts.model };
 
-  // Worker provider: the model doing the task
-  const provider = new OpenAICompatibleProvider({
-    baseUrl: `https://api.deepseek.com/v1`,
-    apiKey: key,
-    model: cfg.model,
-  });
+  // Worker provider: endpoint comes from config (DeepSeek only when baseUrl is blank)
+  const provider = makeWorkerProvider(cfg, key);
 
   const loop = new AgentLoop({
     cwd: process.cwd(),
@@ -112,11 +111,7 @@ async function runAgent(task: string, opts: { plan?: boolean; judge?: boolean })
     // self-review is optimistically consistent (Cursor F1). CHITA_JUDGE_MODEL
     // overrides; default to a different, stronger tier.
     const judgeModel = process.env.CHITA_JUDGE_MODEL ?? (cfg.model === "deepseek-v4-pro" ? "deepseek-v4-flash" : "deepseek-v4-pro");
-    const judgeProvider = new OpenAICompatibleProvider({
-      baseUrl: `https://api.deepseek.com/v1`,
-      apiKey: key,
-      model: judgeModel,
-    });
+    const judgeProvider = makeWorkerProvider(cfg, key, judgeModel);
     const judgeResult = await runJudge(judgeProvider, loop.getConversation(), task);
     console.log(`[chita] judge (${judgeModel}): ${judgeResult.verdict} — ${judgeResult.reason}`);
     if (judgeResult.verdict === "fail") process.exitCode = 1;
@@ -212,15 +207,8 @@ async function main(): Promise<void> {
     await runResume(args[1]);
     return;
   }
-  if (args[0] === "--plan") {
-    await runAgent(args.slice(1).join(" "), { plan: true });
-    return;
-  }
-  if (args[0] === "--judge") {
-    await runAgent(args.slice(1).join(" "), { judge: true });
-    return;
-  }
-  await runAgent(args.join(" "), { plan: false });
+  const parsed = parseTaskArgs(args);
+  await runAgent(parsed.task, { plan: parsed.plan, judge: parsed.judge, model: parsed.model });
 }
 
 main().catch((e) => {

@@ -7,7 +7,8 @@
  */
 
 import { mkdirSync, writeFileSync, readFileSync, readSync } from "node:fs";
-import { CONFIG_DIR, loadConfig } from "./config.ts";
+import { dirname } from "node:path";
+import { CONFIG_DIR, DEFAULT_CONFIG, loadConfig } from "./config.ts";
 
 export interface ProviderChoice {
   id: string;
@@ -23,7 +24,50 @@ export const PROVIDERS: ProviderChoice[] = [
   { id: "glm", label: "GLM (Zhipu)", baseUrl: "https://open.bigmodel.cn/api/paas/v4", defaultModel: "glm-4-flash" },
   { id: "ollama", label: "Ollama (local)", baseUrl: "http://localhost:11434/v1", defaultModel: "llama3" },
   { id: "custom", label: "Custom (OpenAI-compatible)", baseUrl: "", defaultModel: "" },
+  { id: "gemini", label: "Google Gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", defaultModel: "gemini-3.5-flash-lite" },
 ];
+
+/** Pure: fold a provider choice into a config object.
+ *  `provider` stays `openai-compatible` (the only implementation).
+ *  A non-empty baseUrl is stored as given; a blank one is removed so
+ *  baseUrlFor() falls back to DeepSeek instead of keeping a stale endpoint. */
+export function applyProviderToConfig(
+  existing: Record<string, unknown>,
+  choice: ProviderChoice,
+  overrides?: { baseUrl?: string; model?: string }
+): Record<string, unknown> {
+  const baseUrl = (overrides?.baseUrl ?? choice.baseUrl).trim();
+  const model = (overrides?.model ?? choice.defaultModel).trim();
+  const next: Record<string, unknown> = {
+    ...existing,
+    provider: "openai-compatible",
+    model: model || existing.model,
+  };
+  if (baseUrl) next.baseUrl = baseUrl;
+  else delete next.baseUrl;
+  return next;
+}
+
+/** Read-modify-write config.json with the chosen provider's endpoint and model. */
+export function persistProviderChoice(
+  cfgPath: string,
+  choice: ProviderChoice,
+  overrides?: { baseUrl?: string; model?: string }
+): Record<string, unknown> {
+  let existing: Record<string, unknown> = { ...DEFAULT_CONFIG };
+  try {
+    const parsed = JSON.parse(readFileSync(cfgPath, "utf-8")) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      existing = parsed as Record<string, unknown>;
+    }
+  } catch {
+    // missing or unreadable — start from defaults
+  }
+  const next = applyProviderToConfig(existing, choice, overrides);
+  mkdirSync(dirname(cfgPath), { recursive: true });
+  writeFileSync(cfgPath, JSON.stringify(next, null, 2) + "\n");
+  return next;
+}
 
 /** Interactive setup: choose provider, paste key, write ~/.chita/.env. */
 export async function runSetup(): Promise<{ ok: boolean; message: string }> {
@@ -163,24 +207,39 @@ export async function runSetup(): Promise<{ ok: boolean; message: string }> {
 
   let provider: ProviderChoice;
   let model: string;
+  let chosenBase: string;
 
   if (hasModel) {
-    const known = PROVIDERS.find((p) => p.defaultModel === existing.model);
-    provider = known ?? PROVIDERS[0];
+    // Match a catalog provider so re-running setup backfills the endpoint
+    // that an older setup dropped. An unrecognized model keeps whatever
+    // baseUrl is already on disk instead of being rewritten to DeepSeek.
+    const known = PROVIDERS.find((p) => p.id !== "custom" && p.defaultModel === existing.model);
+    if (known) {
+      provider = known;
+      chosenBase = known.baseUrl;
+    } else {
+      provider = {
+        id: "custom",
+        label: existing.model,
+        baseUrl: existing.baseUrl ?? "",
+        defaultModel: existing.model,
+      };
+      chosenBase = existing.baseUrl ?? "";
+    }
     model = existing.model;
   } else {
     // 1. provider
     console.log("Choose a provider:");
     PROVIDERS.forEach((p, i) => console.log(`  ${i + 1}. ${p.label}${p.baseUrl ? ` (${p.baseUrl})` : ""}`));
-    const provRaw = (await question("  [1-5]: ")).trim();
+    const provRaw = (await question(`  [1-${PROVIDERS.length}]: `)).trim();
     const provIdx = Number(provRaw) - 1;
     provider = PROVIDERS[provIdx] ?? PROVIDERS[0];
     console.log(`→ ${provider.label}\n`);
 
     // 2. base URL (custom only)
-    let baseUrl = provider.baseUrl;
-    if (provider.id === "custom" && !baseUrl) {
-      baseUrl = (await question("  Base URL (e.g. https://api.example.com/v1): ")).trim() || baseUrl;
+    chosenBase = provider.baseUrl;
+    if (provider.id === "custom" && !chosenBase) {
+      chosenBase = (await question("  Base URL (e.g. https://api.example.com/v1): ")).trim() || chosenBase;
     }
 
     // 3. model
@@ -227,16 +286,9 @@ export async function runSetup(): Promise<{ ok: boolean; message: string }> {
   mkdirSync(CONFIG_DIR, { recursive: true });
   const envPath = `${CONFIG_DIR}/.env`;
   writeFileSync(envPath, `CHITA_API_KEY=${key}\n`);
-  // also write provider/model into config.json if not already there
-  try {
-    const cfgPath = `${CONFIG_DIR}/config.json`;
-    const cfg = JSON.parse(readFileSync(cfgPath, "utf-8")) as Record<string, unknown>;
-    cfg.provider = "openai-compatible";
-    cfg.model = model;
-    writeFileSync(cfgPath, JSON.stringify(cfg, null, 2) + "\n");
-  } catch {
-    // config.json may not exist yet; init will handle it
-  }
+  // Endpoint and model land in config.json. Previously only the key was
+  // written, so kimi/glm/ollama (and now gemini) never left DeepSeek.
+  persistProviderChoice(`${CONFIG_DIR}/config.json`, provider, { baseUrl: chosenBase, model });
 
   return {
     ok: true,

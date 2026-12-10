@@ -9,7 +9,7 @@
  */
 
 import { test, expect } from "bun:test";
-import { OpenAICompatibleProvider, toOpenAIMessages } from "./index.ts";
+import { OpenAICompatibleProvider, messagesForEndpoint, toOpenAIMessages } from "./index.ts";
 import type { ChatMessage } from "../../agent/src/loop.ts";
 
 interface MockCase {
@@ -206,4 +206,32 @@ test("usage emitted even with tool calls (cur-045 token stats)", async () => {
   } finally {
     stop();
   }
+});
+
+test("messagesForEndpoint: Gemini re-roles a trailing system gate; other hosts do not", () => {
+  const gate = [
+    { role: "user" as const, content: "hi" },
+    { role: "assistant" as const, content: "通了" },
+    { role: "system" as const, content: "call the done tool" },
+  ];
+  const gemini = messagesForEndpoint("https://generativelanguage.googleapis.com/v1beta/openai", gate);
+  expect(gemini.at(-1)?.role).toBe("user");
+  expect(gemini.at(-1)?.content).toBe("call the done tool");
+  expect(gemini).toHaveLength(3);
+  const deepseek = messagesForEndpoint("https://api.deepseek.com/v1", gate);
+  expect(deepseek.at(-1)?.role).toBe("system");
+  const assistantEnded = [
+    { role: "user" as const, content: "hi" },
+    { role: "assistant" as const, content: "通了" },
+  ];
+  const nudged = messagesForEndpoint("https://generativelanguage.googleapis.com/v1beta/openai", assistantEnded);
+  expect(nudged.at(-1)?.role).toBe("user");
+  expect(nudged).toHaveLength(3);
+  const afterTool = messagesForEndpoint("https://generativelanguage.googleapis.com/v1beta/openai", [
+    { role: "user", content: "hi" },
+    { role: "assistant", content: "", toolCalls: [{ id: "c1", name: "bash", args: "{}" }] },
+    { role: "tool", content: "通了\n", toolCallId: "c1" },
+  ]);
+  expect(afterTool.at(-1)?.role).toBe("user");
+  expect(afterTool).toHaveLength(4);
 });
