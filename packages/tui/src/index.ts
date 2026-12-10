@@ -33,7 +33,7 @@ import { runJudge } from "../../agent/src/judge.ts";
 import { JudgeBudget } from "../../agent/src/judge.ts";
 import { scrubSecrets } from "../../agent/src/scrub.ts";
 import { loadConfig, apiKey, budgetTokensFor, autoCompactAt } from "../../cli/src/config.ts";
-import { makeWorkerProvider } from "../../cli/src/provider.ts";
+import { makeWorkerProvider, judgeModelFor } from "../../cli/src/provider.ts";
 import { renderBanner } from "../../cli/src/banner.ts";
 import { VERSION } from "../../cli/src/index.ts";
 import {
@@ -1001,9 +1001,7 @@ export async function startTui(opts: TuiOptions = {}): Promise<void> {
             return;
           }
           const goal = value.split(/\s+/).slice(1).join(" ") || "complete the current task";
-          const judgeModel =
-            process.env.CHITA_JUDGE_MODEL ??
-            (cfg.model === "deepseek-v4-pro" ? "deepseek-v4-flash" : "deepseek-v4-pro");
+          const judgeModel = judgeModelFor(cfg);
           // budget gate (v2.1 cost anchors): max 3/session + $10/month persisted
           // — singleton instance so the session counter survives across /goal calls
           if (!judgeBudget.canInvoke(2000, 0.3)) {

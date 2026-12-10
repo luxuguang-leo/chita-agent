@@ -10,7 +10,7 @@
  */
 
 import { loadConfig, initConfig, apiKey, CONFIG_PATH, budgetTokensFor, autoCompactAt } from "./config.ts";
-import { makeWorkerProvider } from "./provider.ts";
+import { makeWorkerProvider, judgeModelFor } from "./provider.ts";
 import { parseTaskArgs } from "./print-args.ts";
 import { AgentLoop } from "@chita/agent/src/loop.ts";
 import { friendlyError } from "@chita/agent/src/errors.ts";
@@ -110,7 +110,7 @@ async function runAgent(task: string, opts: { plan?: boolean; judge?: boolean; m
     // /goal judge: SEPARATE provider instance AND separate model — same-model
     // self-review is optimistically consistent (Cursor F1). CHITA_JUDGE_MODEL
     // overrides; default to a different, stronger tier.
-    const judgeModel = process.env.CHITA_JUDGE_MODEL ?? (cfg.model === "deepseek-v4-pro" ? "deepseek-v4-flash" : "deepseek-v4-pro");
+    const judgeModel = judgeModelFor(cfg);
     const judgeProvider = makeWorkerProvider(cfg, key, judgeModel);
     const judgeResult = await runJudge(judgeProvider, loop.getConversation(), task);
     console.log(`[chita] judge (${judgeModel}): ${judgeResult.verdict} — ${judgeResult.reason}`);
